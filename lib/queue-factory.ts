@@ -1,4 +1,4 @@
-import { Redis, Cluster, RedisOptions } from "ioredis";
+import { Redis, Cluster, RedisOptions, ClusterOptions } from "ioredis";
 
 import { QueueType, getQueueType, redisOptsFromUrl } from "./utils";
 import { Queue } from "bullmq";
@@ -168,20 +168,59 @@ export function getRedisClient(
   if (!redisClients[key]) {
     if (clusterNodes && clusterNodes.length) {
       const { username, password } = redisOptsFromUrl(clusterNodes[0]);
-      redisClients[key] = new Redis.Cluster(clusterNodes, {
-        ...redisOpts,
-        redisOptions: {
-          username,
-          password,
-          tls: process.env.REDIS_CLUSTER_TLS
-            ? {
-                cert: Buffer.from(
-                  process.env.REDIS_CLUSTER_TLS ?? "",
-                  "base64"
-                ).toString("ascii"),
-              }
-            : undefined,
-        },
+
+      // Parse cluster node URLs into { host, port } objects expected by ioredis
+      const parsedNodes = clusterNodes.map(nodeUrl => {
+        const { host, port } = redisOptsFromUrl(nodeUrl);
+        return { host, port };
+      });
+
+      // Separate cluster-level options from node-level options
+      const clusterOptions: any = Object.assign({}, redisOpts || {});
+      const redisNodeOptions: any = Object.assign({}, redisOpts || {});
+
+      // Remove node-specific options from cluster options
+      delete clusterOptions.host;
+      delete clusterOptions.port;
+
+      // Handle retry strategy - cluster uses different option name
+      const connectionRetryStrategy = clusterOptions.retryStrategy;
+      if (connectionRetryStrategy) {
+        clusterOptions.clusterRetryStrategy = connectionRetryStrategy;
+        delete clusterOptions.retryStrategy;
+      }
+
+      // Remove these from node options as they come from parsedNodes
+      delete redisNodeOptions.host;
+      delete redisNodeOptions.port;
+      delete redisNodeOptions.retryStrategy;
+
+      // Set TLS options
+      const tlsFromEnv = process.env.REDIS_CLUSTER_TLS
+        ? {
+            cert: Buffer.from(
+              process.env.REDIS_CLUSTER_TLS ?? "",
+              "base64"
+            ).toString("ascii"),
+          }
+        : undefined;
+
+      const tlsOption = tlsFromEnv ?? redisOpts?.tls;
+      if (tlsOption) {
+        redisNodeOptions.tls = tlsOption;
+      }
+
+      // Set credentials
+      if (username) {
+        redisNodeOptions.username = username;
+      }
+      if (password) {
+        redisNodeOptions.password = password;
+      }
+
+      redisClients[key] = new Redis.Cluster(parsedNodes, {
+        ...clusterOptions,
+        redisOptions: redisNodeOptions,
       });
     } else {
       redisClients[key] = new Redis(redisOpts);
